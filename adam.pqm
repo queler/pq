@@ -184,6 +184,12 @@ in
         r=Table.SelectColumns(t,Custom1)
 in
     r
+,FnByGroup=(Source as table,cols as list,fn as function)=>let
+    #"Grouped Rows" = Table.Group(Source, cols, {{"all", each _, type table }}),
+    #"Added Custom" = Table.AddColumn(#"Grouped Rows", "foft", each fn([all])),
+    foft = Table.Combine( #"Added Custom"[foft])
+in
+    foft
 /**********************************************************/
     ],
     Custom1 = ADAM
