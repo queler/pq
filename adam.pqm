@@ -1,0 +1,191 @@
+let
+    ADAM = [
+// transformByRecord
+transformByRecord=(t as table,col as text, fn as function, optional columnType as nullable type) as table=>
+let
+    tempCol=Text.NewGuid(),
+    #"Added Custom" = Table.AddColumn(t, tempCol, each fn(_),columnType),
+    #"Removed Columns" = Table.RemoveColumns(#"Added Custom",{col}),
+    #"Renamed Columns" = Table.RenameColumns(#"Removed Columns",{{tempCol, col}}),
+    #"Reordered Columns" = Table.ReorderColumns(#"Renamed Columns",Table.ColumnNames(t))
+in
+    #"Reordered Columns"
+,
+
+nullMerge= (t as table,ifNullCol as text, elseCol as text, optional columnType as nullable type) =>
+        let
+            s=t,
+            trans=transformByRecord(s,ifNullCol, each if Record.Field(_,ifNullCol)<>null then Record.Field(_,ifNullCol) else Record.Field(_,elseCol)
+
+
+                       , columnType
+
+                    ),
+             rem=Table.RemoveColumns(trans,elseCol)
+        in rem
+//returns a list element for group aggregation {fn??List.Last, columnname}
+,groupAgg=(c as text,optional f as function) as list=>{c, each (f??List.Last)(Record.Field(_,c))}
+,mergeRows=(t as table, pk as list, optional sep as text)=>
+
+    let        allCols = Table.ColumnNames(t),
+        #"Grouped Rows" = Table.Group(t, pk,{"all",each _}),
+        #"Removed Other Columns" = Table.SelectColumns(#"Grouped Rows",{"all"}),
+        m = Table.AggregateTableColumn(#"Removed Other Columns", "all", List.Transform(allCols, each {_, (x)=>x,_})),
+        Custom1 = Table.TransformColumns(m,List.Transform(Table.ColumnNames(m),each {_,(x)=>Text.Combine(List.Distinct(x),sep)}))
+in
+    Custom1
+,transformColumnNames=(t as table,fn as function)=>
+             Table.RenameColumns(
+                 t
+                 ,List.Transform(
+                    Table.ColumnNames(t)
+                    ,each {_,fn(_)}
+                 )
+              )
+
+,lastpp=let
+	Source = (Web.Contents("https://pro-db-1.uspto.gov/qirnextgen/")),
+    #"Imported Text" = Table.FromColumns({Lines.FromBinary(Source,null,null,28591)}),
+    #"Filtered Rows" = Table.SelectRows(
+        #"Imported Text", 
+        each 
+            Text.Contains(
+                [Column1],
+                "$(""#PP_END"").val('"
+            ) 
+            or Text.Contains(
+                [Column1], 
+                "$(""#PP_FY_END"").val('"
+            )
+    ),
+    #"Inserted Text Between Delimiters" = Table.AddColumn(#"Filtered Rows", "Text Between Delimiters", each Text.BetweenDelimiters([Column1], """", """"), type text),
+    #"Extracted Text After Delimiter" = Table.TransformColumns(#"Inserted Text Between Delimiters", {{"Text Between Delimiters", each Text.AfterDelimiter(_, "#"), type text}}),
+    #"Inserted Text Between Delimiters1" = Table.AddColumn(#"Extracted Text After Delimiter", "Text Between Delimiters.1", each Text.BetweenDelimiters([Column1], "'", "'"), type text),
+    ppsrc = Table.SelectRows(
+        #"Inserted Text Between Delimiters1", 
+        each ([Text Between Delimiters.1] <> "" and  [Text Between Delimiters.1] <> "0")
+    ),
+    pp = ppsrc{[#"Text Between Delimiters"="PP_END"]}[Text Between Delimiters.1],
+    fy = ppsrc{[#"Text Between Delimiters"="PP_FY_END"]}[Text Between Delimiters.1],
+    Custom1 = [fy=Number.From(fy),pp=Number.From(pp)]
+in
+    () as record=>Custom1
+
+,lastPPstart=
+let
+    Source = Json.Document(Web.Contents("https://dav.uspto.gov/pe2e-ep-services/payperiods/getFiscalYear/"&Text.From(lastpp[fy]))),
+    response = Source[response],
+    payPeriods = Table.FromRecords(response[payPeriods]){[stndPayPeriodId=(lastpp[fy]*100+lastpp[pp])]},
+    start = payPeriods[startDate],
+    startDate = Date.From((#datetimezone(1970,1,1,0,0,0,0,0) + #duration(0,0,0,start/1000)))
+in
+    () as date=>startDate
+,TableAddColumns = (t,name_fn_type,optional allcoltypes as type )=>List.Accumulate(name_fn_type,t,(state,current)=>
+        Table.AddColumn(state,current{0},current{1},(if Value.Is(allcoltypes,Type.Type) then allcoltypes else try current{2} otherwise null))
+    )
+,iter_fn_list= (t,vars as list,fn_table_listitem )=>List.Accumulate(vars,t,(state,current)=>
+        fn_table_listitem(state,current)
+            )
+
+,pipeTypes= (
+        (x)=>
+          Table.TransformColumnTypes(
+            x,
+            List.Combine(
+              {
+                List.Transform(
+
+                    List.Select(
+                      Table.ColumnNames(x),
+                      each Text.EndsWith(
+                        _,
+                        "_dt"
+                      )
+                    ),
+                each {_,type date}
+                ),
+                if List.Contains(Table.ColumnNames(x),"time_in_status") then {{"time_in_status",Int64.Type}} else {},
+                if List.Contains(Table.ColumnNames(x),"last_dock") then {{"last_dock",type date}} else {}
+              }
+            )
+          )
+        )
+,TextContainsAny = (str as text,substrings as list)=> List.MatchesAny(substrings, (sub)=>Text.Contains(str,sub))
+,TransformTextTypes=(t)=>let
+    Source = List.Transform(Table.ColumnNames( t),Text.Lower),
+    Custom1 = List.Select(Source,each ADAM[TextContainsAny](_,{"gau","tc","appl_id","application_id"}) or (ADAM[TextContainsAny](_,{"exam","worker","exmr","wrkr"}) and Text.EndsWith(_,"no") ) )
+,Custom2=Table.TransformColumnTypes(t,List.Transform(Custom1,each {_,type text}))
+in
+    Custom2
+	/*,ExpandAll=let
+     //Define function taking two parameters - a table and an optional column number 
+     Source = (TableToExpand as table, optional ColumnNumber as number) =>
+     let
+      //If the column number is missing, make it 0
+      ActualColumnNumber = if (ColumnNumber=null) then 0 else ColumnNumber,
+
+      //Find the column name relating to the column number
+      ColumnName = Table.ColumnNames(TableToExpand){ActualColumnNumber},
+
+      //Get a list containing all of the values in the column
+      ColumnContents = Table.Column(TableToExpand, ColumnName),
+
+      //Iterate over each value in the column and then
+      //If the value is of type table get a list of all of the columns in the table
+      //Then get a distinct list of all of these column names
+      ColumnsToExpand = List.Distinct(List.Combine(List.Transform(ColumnContents, 
+                         each if _ is table then Table.ColumnNames(_) else {}))),
+
+      //Append the original column name to the front of each of these column names
+      NewColumnNames = List.Transform(ColumnsToExpand, each ColumnName & "." & _),
+
+      //Is there anything to expand in this column?
+      CanExpandCurrentColumn = List.Count(ColumnsToExpand)>0,
+
+      //If this column can be expanded, then expand it
+      ExpandedTable = if CanExpandCurrentColumn 
+                          then 
+                          Table.ExpandTableColumn(TableToExpand, ColumnName, 
+                                 ColumnsToExpand, NewColumnNames) 
+                          else 
+                          TableToExpand,
+      //If the column has been expanded then keep the column number the same, otherwise add one to it
+      NextColumnNumber = if CanExpandCurrentColumn then ActualColumnNumber else ActualColumnNumber+1,
+
+      //If the column number is now greater than the number of columns in the table
+      //Then return the table as it is
+      //Else call the ExpandAll function recursively with the expanded table
+      OutputTable = if NextColumnNumber>(Table.ColumnCount(ExpandedTable)-1) 
+                         then 
+                         ExpandedTable 
+                         else 
+                         ExpandAll(ExpandedTable, NextColumnNumber)
+     in
+     OutputTable
+in
+     Source*/
+,assert=(prev as any,assertFn as function,optional message as text)=>
+     if assertFn(prev) then prev else error "Assert failed:"&(message??"")
+,monthdiff=(de as date,ds as date) as record=> let
+    fs={Date.Year,Date.Month,Date.Day},
+    t=List.Transform(fs,each _(de)-_(ds)),
+    Custom2 = [totalmonth=t{0}*12+t{1},daysoffset=t{2},round=((t{0}*12+t{1})*31+t{2})/31]
+in
+    Custom2
+,nc=(a,b)=>a??b
+,nclist=(l as list)=>List.Accumulate(l,null,ADAM[nc])
+,isBlank=(x as any) as logical=>x=null or (x is text and Text.Trim(x)="")
+,removeInside=(t as table,c1 as text,c2 as text) as table =>let
+//    t = iqs,    c1 = "DN_APPL_ID",    c2="GAU",
+    x=Table.ColumnNames( t),
+        i1 = List.PositionOf(x,c1),
+        i2 = List.PositionOf(x,c2),
+        Custom1 = List.RemoveRange(x,i1+1,i2-i1-1),
+        r=Table.SelectColumns(t,Custom1)
+in
+    r
+/**********************************************************/
+    ],
+    Custom1 = ADAM
+in
+    Custom1
