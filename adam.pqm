@@ -1,3 +1,4 @@
+// ADAM
 let
     ADAM = [
 // transformByRecord
@@ -187,7 +188,8 @@ in
 ,FnByGroup=(Source as table,cols as list,fn as function)=>let
     #"Grouped Rows" = Table.Group(Source, cols, {{"all", each _, type table }}),
     #"Added Custom" = Table.AddColumn(#"Grouped Rows", "foft", each fn([all])),
-    foft = Table.Combine( #"Added Custom"[foft])
+    Custom1 = List.Transform(#"Added Custom"[foft], each if Value.Is(_,type record) then Table.FromRecords({_}) else if _=null then #table({},{}) else _),
+    foft = Table.Combine( Custom1)
 in
     foft
 /**********************************************************/
